@@ -34,8 +34,11 @@ The app is a static Vite + Three.js site. `public/data/graph.json` is the prebui
 | Select a word | Click its dot or floating label |
 | Search | `/` or the search field — accepts English, 中文释义, or IPA |
 | Random word | `R` |
+| Orbit the selected word | Press and drag while a word card is open; close the card or press `Esc` to return to free look |
 | Close a panel | `Esc` |
 | Help & method | `?` button, bottom-right “关于图谱” |
+
+Up to 30 in-world labels are pre-rendered at once. Highly connected words win the label lottery by default; when a word is selected, its semantic neighbors are promoted ahead of everything else. Labels are clickable through the canvas without stealing hover from the dots.
 
 Clicking a constellation focuses the camera, dims every other region, and opens a short description plus representative words. The UMAP ↔ PCA switch morphs all 5,500 points between two different 100D → 3D projections.
 

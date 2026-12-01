@@ -78,40 +78,6 @@ function makeRingTexture() {
   return tex;
 }
 
-function makeStars(count, rMin, rMax, rnd) {
-  const pos = new Float32Array(count * 3);
-  const col = new Float32Array(count * 3);
-  const palette = [
-    [0.62, 0.82, 1.0], [1.0, 0.94, 0.8], [0.7, 1.0, 0.92], [0.8, 0.78, 1.0], [0.92, 0.96, 1.0]
-  ];
-  for (let i = 0; i < count; i++) {
-    const r = rMin + rnd() * (rMax - rMin);
-    const theta = rnd() * TAU;
-    const phi = Math.acos(2 * rnd() - 1);
-    pos[i * 3] = r * Math.sin(phi) * Math.cos(theta);
-    pos[i * 3 + 1] = r * Math.cos(phi) * 0.65;
-    pos[i * 3 + 2] = r * Math.sin(phi) * Math.sin(theta);
-    const p = palette[Math.floor(rnd() * palette.length)];
-    const bright = 0.35 + rnd() * 0.65;
-    col[i * 3] = p[0] * bright;
-    col[i * 3 + 1] = p[1] * bright;
-    col[i * 3 + 2] = p[2] * bright;
-  }
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-  geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
-  const mat = new THREE.PointsMaterial({
-    size: 1.25,
-    sizeAttenuation: false,
-    vertexColors: true,
-    transparent: true,
-    opacity: 0.72,
-    depthWrite: false,
-    blending: THREE.AdditiveBlending
-  });
-  return new THREE.Points(geo, mat);
-}
-
 export class Atlas {
   constructor(opts) {
     this.canvas = opts.canvas;
@@ -139,6 +105,21 @@ export class Atlas {
     this.time = 0;
     this.labelAccum = 0;
     this.frame = 0;
+    this.labelRects = [];
+    this.selectedNeighbors = new Set();
+
+    // Weighted in-degree: words that many other words point to are hubs,
+    // and get priority when choosing which persistent labels to show.
+    const incoming = new Float32Array(this.n);
+    for (const w of this.words) {
+      for (const [j, sim] of (w.nb || [])) incoming[j] += sim;
+    }
+    let maxIncoming = 0;
+    for (let i = 0; i < this.n; i++) maxIncoming = Math.max(maxIncoming, incoming[i]);
+    this.connection = new Float32Array(this.n);
+    for (let i = 0; i < this.n; i++) {
+      this.connection[i] = Math.pow(incoming[i] / (maxIncoming || 1), 0.7);
+    }
 
     this.colors = this.meta.clusters.map(c => {
       const col = new THREE.Color(c.color);
@@ -191,7 +172,7 @@ export class Atlas {
     this.scene.background = new THREE.Color(0x03050b);
     this.camera = new THREE.PerspectiveCamera(55, 1, 0.1, 1200);
     this.camera.rotation.order = 'YXZ';
-    this.home = new THREE.Vector3(54, 34, 164);
+    this.home = new THREE.Vector3(50, 31, 150);
     this.camera.position.copy(this.home);
     this.camera.lookAt(0, 0, 0);
     this.forward = new THREE.Vector3();
@@ -231,16 +212,6 @@ export class Atlas {
   }
 
   buildScene() {
-    const rnd = mulberry32(91);
-    const starLayer = makeStars(1400, 270, 610, rnd);
-    this.stars = starLayer;
-    this.scene.add(starLayer);
-    const bright = makeStars(120, 300, 560, rnd);
-    bright.material.size = 2.1;
-    bright.material.opacity = 0.9;
-    this.brightStars = bright;
-    this.scene.add(bright);
-
     // deep-space gradient dome
     const domeGeo = new THREE.SphereGeometry(760, 32, 20);
     const domeMat = new THREE.ShaderMaterial({
@@ -500,12 +471,6 @@ export class Atlas {
     this.landmark = new Set();
     for (const c of this.meta.clusters) for (const w of (c.landmarks || c.samples)) this.landmark.add(w);
     this.functionWords = new Set(('a an the and or but if of to in on at by for from with without into onto upon about as than then that this these those there here where when while who whom whose which what why how be am is are was were been being do does did done have has had having can could may might must shall should will would i you he she it we they me him her us them my your his its our their mine yours myself yourself himself herself itself ourselves themselves very really quite rather too also just only even still yet so such not no nor none some any all both each every either neither one two three first second last next more most less least many much few several other another same own up down out off over under again further once').split(' '));
-    this.labelsEl.addEventListener('click', (e) => {
-      const el = e.target.closest('.map-label');
-      if (!el) return;
-      const i = Number(el.dataset.index);
-      if (Number.isInteger(i)) this.onSelect(i, { source: 'label' });
-    });
   }
 
   bindEvents() {
@@ -534,6 +499,10 @@ export class Atlas {
     });
 
     c.addEventListener('pointermove', (e) => {
+      if (this.introActive) {
+        this.introActive = false;
+        this.cancelTween();
+      }
       this.pointer.x = e.clientX;
       this.pointer.y = e.clientY;
       this.pointer.inside = true;
@@ -550,9 +519,13 @@ export class Atlas {
         const dy = e.clientY - this.lastY;
         this.dragDistance += Math.abs(dx) + Math.abs(dy);
         this.lastX = e.clientX; this.lastY = e.clientY;
-        this.yaw -= dx * 0.0032;
-        this.pitch = clamp(this.pitch + dy * 0.0032, -1.42, 1.42);
-        this.updateForward();
+        if (this.selected >= 0) {
+          this.orbitSelected(dx, dy);
+        } else {
+          this.yaw -= dx * 0.0032;
+          this.pitch = clamp(this.pitch + dy * 0.0032, -1.42, 1.42);
+          this.updateForward();
+        }
         this.velocity.multiplyScalar(0.82);
         if (this.dragDistance > 8) this.onHint('drag');
         return;
@@ -667,15 +640,61 @@ export class Atlas {
     if (r > 500) p.multiplyScalar(500 / r);
   }
 
+  orbitSelected(dx, dy) {
+    const i = this.selected;
+    if (i < 0 || this.focusCluster >= 0) return false;
+    const tx = this.positions[i * 3];
+    const ty = this.positions[i * 3 + 1];
+    const tz = this.positions[i * 3 + 2];
+    let ox = this.camera.position.x - tx;
+    let oy = this.camera.position.y - ty;
+    let oz = this.camera.position.z - tz;
+    let radius = Math.hypot(ox, oy, oz);
+    if (radius < 1) {
+      ox = 0; oy = 0.25; oz = 1;
+      radius = 28;
+    }
+    let theta = Math.atan2(ox, oz);
+    let phi = Math.acos(clamp(oy / radius, -1, 1));
+    theta -= dx * 0.0048;
+    phi = clamp(phi - dy * 0.0048, 0.14, Math.PI - 0.14);
+    radius = clamp(radius, 7, 430);
+    const sp = Math.sin(phi);
+    this.camera.position.set(
+      tx + radius * sp * Math.sin(theta),
+      ty + radius * Math.cos(phi),
+      tz + radius * sp * Math.cos(theta)
+    );
+    this.camera.lookAt(tx, ty, tz);
+    this.syncAngles();
+    return true;
+  }
+
   updatePointerHover() {
     if (!this.pointer.inside || this.dragging) return;
-    const id = this.pickAt(this.pointer.x, this.pointer.y);
-    if (id !== this.hovered) {
-      this.hovered = id;
-      this.pointMaterial.uniforms.uHovered.value = id;
-      this.onHover(id, { x: this.pointer.x, y: this.pointer.y });
-      this.canvas.style.cursor = id >= 0 ? 'pointer' : '';
+    const x = this.pointer.x, y = this.pointer.y;
+    const id = this.pickAt(x, y);
+    if (id === this.hovered) return;
+
+    // Hysteresis: once a word is hovered, it does not flicker away while the
+    // cursor is still close to it (labels no longer steal pointer events).
+    if (this.hovered >= 0) {
+      const h = this.hovered * 4;
+      if (this.screen[h + 3] > 0.5) {
+        const hd = (this.screen[h] - x) ** 2 + (this.screen[h + 1] - y) ** 2;
+        if (hd < 289) {
+          if (id < 0) return;
+          const n = id * 4;
+          const nd = (this.screen[n] - x) ** 2 + (this.screen[n + 1] - y) ** 2;
+          if (nd > hd + 9) return;
+        }
+      }
     }
+
+    this.hovered = id;
+    this.pointMaterial.uniforms.uHovered.value = id;
+    this.onHover(id, { x, y });
+    this.canvas.style.cursor = id >= 0 ? 'pointer' : '';
   }
 
   hideHover() {
@@ -689,8 +708,14 @@ export class Atlas {
 
   pickAt(clientX, clientY) {
     if (!this.screen) return -1;
-    let best = -1, bestDepth = Infinity;
-    const threshold = this.isMobile ? 24 : 15;
+    // The visible labels are deliberately pointer-events:none so they cannot
+    // steal the cursor from the WebGL canvas. Their generous pill rects are
+    // still hit-tested here, making labels hoverable and clickable through it.
+    for (const r of this.labelRects) {
+      if (Math.abs(clientX - r.x) <= r.w / 2 + 2 && Math.abs(clientY - r.y) <= r.h / 2 + 2) return r.i;
+    }
+    let best = -1, bestScore = Infinity;
+    const threshold = this.isMobile ? 24 : 18;
     const t2 = threshold * threshold;
     for (let i = 0; i < this.n; i++) {
       const o = i * 4;
@@ -699,8 +724,10 @@ export class Atlas {
       const dy = this.screen[o + 1] - clientY;
       const d2 = dx * dx + dy * dy;
       if (d2 > t2) continue;
-      const depth = this.screen[o + 2];
-      if (depth < bestDepth) { bestDepth = depth; best = i; }
+      // Nearest dot wins; depth only breaks near-ties. The old depth-first
+      // rule made overlapping points jump around under a moving cursor.
+      const score = d2 + (this.screen[o + 2] + 1) * 3.5;
+      if (score < bestScore) { bestScore = score; best = i; }
     }
     return best;
   }
@@ -728,7 +755,7 @@ export class Atlas {
 
   updateLabels() {
     if (!this.width) return;
-    const maxLabels = this.width < 600 ? 7 : this.width < 900 ? 11 : this.width < 1300 ? 16 : 20;
+    const maxLabels = this.width < 600 ? 12 : this.width < 900 ? 18 : this.width < 1300 ? 24 : 30;
     const candidates = [];
     for (let i = 0; i < this.n; i++) {
       const o = i * 4;
@@ -738,16 +765,19 @@ export class Atlas {
       const x = this.screen[o], y = this.screen[o + 1];
       if (x < 18 || x > this.width - 18 || y < 80 || y > this.height - 84) continue;
       const center = Math.hypot(x - this.width / 2, y - this.height / 2) / Math.hypot(this.width / 2, this.height / 2);
-      let score = w.imp * 0.5 + (this.landmark.has(w.w) ? 1.25 : 0) + (1 - Math.min(1, center)) * 0.45 + (1 - this.screen[o + 2]) * 0.1;
-      if (i === this.hovered) score += 8;
-      if (i === this.selected) score += 14;
+      const hub = this.connection ? this.connection[i] : 0;
+      let score = w.imp * 0.35
+        + hub * 0.85
+        + (this.landmark.has(w.w) ? 1.0 : 0)
+        + (1 - Math.min(1, center)) * 0.35
+        + (1 - this.screen[o + 2]) * 0.08;
+      if (this.selectedNeighbors.has(i)) score += 4;
+      if (i === this.hovered) score += 10;
+      if (i === this.selected) score += 20;
       candidates.push([score, i, x, y]);
     }
     candidates.sort((a, b) => b[0] - a[0]);
-    const boxes = [];
-    const chosen = [];
-    const extra = [];
-    // Avoid labels sliding under the fixed UI surfaces.
+
     const avoidRects = [];
     for (const sel of ['.constellation-panel', '.detail-panel.is-open']) {
       const el = document.querySelector(sel);
@@ -757,49 +787,61 @@ export class Atlas {
         avoidRects.push({ x: r.left - 10, y: r.top - 8, w: r.width + 20, h: r.height + 16 });
       }
     }
-    // Always keep selected + hovered in view.
-    if (this.selected >= 0) extra.push(this.selected);
-    if (this.hovered >= 0 && this.hovered !== this.selected) extra.push(this.hovered);
-    for (const idx of extra) {
+
+    const boxes = [];
+    const chosen = [];
+    const chosenSet = new Set();
+    const addLabel = (idx) => {
+      if (idx < 0 || chosen.length >= maxLabels || chosenSet.has(idx)) return false;
       const o = idx * 4;
-      if (this.screen[o + 3] > 0.5) chosen.push([idx, this.screen[o], this.screen[o + 1]]);
-    }
-    const clusterUsage = new Array(this.meta.clusters.length).fill(0);
-    const clusterCap = this.focusCluster >= 0 ? 10 : 2;
-    for (const [, i, x, y] of candidates) {
-      if (chosen.length >= maxLabels) break;
-      if (chosen.some(([idx]) => idx === i)) continue;
-      const word = this.words[i].w;
-      if (this.functionWords.has(word)) continue;
-      const w = this.words[i];
-      if (clusterUsage[w.cl] >= clusterCap) continue;
+      if (this.screen[o + 3] < 0.5) return false;
+      const x = this.screen[o], y = this.screen[o + 1];
+      if (x < 18 || x > this.width - 18 || y < 80 || y > this.height - 84) return false;
+      const word = this.words[idx].w;
       const bw = Math.min(150, 24 + word.length * 6.6);
       const bh = 22;
       const bx = x - bw / 2, by = y - bh / 2;
-      let overlap = false;
       for (const b of boxes) {
-        if (bx < b.x + b.w + 6 && bx + bw + 6 > b.x && by < b.y + b.h + 4 && by + bh + 4 > b.y) { overlap = true; break; }
+        if (bx < b.x + b.w + 6 && bx + bw + 6 > b.x && by < b.y + b.h + 4 && by + bh + 4 > b.y) return false;
       }
-      if (overlap) continue;
       for (const b of avoidRects) {
-        if (bx < b.x + b.w && bx + bw > b.x && by < b.y + b.h && by + bh > b.y) { overlap = true; break; }
+        if (bx < b.x + b.w && bx + bw > b.x && by < b.y + b.h && by + bh > b.y) return false;
       }
-      if (overlap) continue;
       boxes.push({ x: bx, y: by, w: bw, h: bh });
-      chosen.push([i, x, y]);
+      chosen.push({ i: idx, x, y, w: bw, h: bh });
+      chosenSet.add(idx);
+      return true;
+    };
+
+    // While a word is selected, its semantic neighbours are pre-rendered as
+    // labels before the general ranking gets a chance to fill the screen.
+    if (this.selected >= 0) {
+      addLabel(this.selected);
+      for (const [j] of (this.words[this.selected].nb || []).slice(0, 7)) addLabel(j);
+    }
+    if (this.hovered >= 0) addLabel(this.hovered);
+
+    const clusterUsage = new Array(this.meta.clusters.length).fill(0);
+    const clusterCap = this.focusCluster >= 0 ? 14 : 3;
+    for (const [, i] of candidates) {
+      if (chosen.length >= maxLabels) break;
+      if (chosenSet.has(i)) continue;
+      const w = this.words[i];
+      const isSelectedNeighbor = this.selectedNeighbors.has(i);
+      if (this.functionWords.has(w.w) && !isSelectedNeighbor) continue;
+      if (!isSelectedNeighbor && clusterUsage[w.cl] >= clusterCap) continue;
+      if (!addLabel(i)) continue;
       clusterUsage[w.cl]++;
     }
-    // Ensure pool
+
     while (this.labelPool.length < chosen.length) {
-      const el = document.createElement('button');
-      el.type = 'button';
+      const el = document.createElement('div');
       el.className = 'map-label hidden-label';
       el.innerHTML = '<span class="ldot"></span><span class="lbl-text"></span>';
       this.labelsEl.appendChild(el);
       this.labelPool.push(el);
     }
-    const used = new Set();
-    chosen.forEach(([i, x, y], k) => {
+    chosen.forEach(({ i, x, y }, k) => {
       const el = this.labelPool[k];
       const w = this.words[i];
       el.dataset.index = i;
@@ -811,9 +853,14 @@ export class Atlas {
       el.classList.toggle('is-bright', i === this.hovered);
       const text = el.querySelector('.lbl-text');
       if (text.textContent !== w.w) text.textContent = w.w;
-      used.add(k);
     });
     for (let k = chosen.length; k < this.labelPool.length; k++) this.labelPool[k].classList.add('hidden-label');
+    // Measure the real pill widths after one layout pass so the full label
+    // (not just the dot underneath it) is a precise hover/click target.
+    this.labelRects = chosen.map(({ i, x, y }, k) => {
+      const el = this.labelPool[k];
+      return { i, x, y, w: el.offsetWidth || 50, h: el.offsetHeight || 22 };
+    });
   }
 
   updateEdges() {
@@ -833,6 +880,7 @@ export class Atlas {
     if (i < 0) {
       this.ring.visible = false;
       this.selectLinks.visible = false;
+      this.selectedNeighbors.clear();
       return;
     }
     const w = this.words[i];
@@ -842,6 +890,7 @@ export class Atlas {
     this.ring.material.color.set(this.cssColors[w.cl]);
     this.selectLinks.visible = true;
     this.selectedList = (w.nb || []).slice(0, 7).map(([j]) => j);
+    this.selectedNeighbors = new Set(this.selectedList);
     const pos = this.selectLinkPos;
     const col = this.selectLinkGeo.attributes.color.array;
     const ca = this.wordColors[i];
@@ -934,12 +983,14 @@ export class Atlas {
   }
 
   flyHome() {
+    this.introActive = false;
     const target = new THREE.Vector3(0, 0, 0);
     const dest = this.home.clone();
     this.startTween(dest, target, 1.8);
   }
 
   flyToWord(i, distance = 30) {
+    this.introActive = false;
     const target = new THREE.Vector3(this.positions[i * 3], this.positions[i * 3 + 1], this.positions[i * 3 + 2]);
     let approach = new THREE.Vector3().subVectors(this.camera.position, target);
     if (approach.lengthSq() < 1) approach.copy(this.forward).negate();
@@ -954,6 +1005,7 @@ export class Atlas {
   }
 
   flyToCluster(id) {
+    this.introActive = false;
     const c = this.meta.clusters[id];
     const target = new THREE.Vector3(0, 0, 0);
     let count = 0;
@@ -995,6 +1047,7 @@ export class Atlas {
   }
 
   cancelTween() {
+    this.introActive = false;
     if (!this.tween) return;
     this.tween = null;
     this.syncAngles();
@@ -1044,6 +1097,7 @@ export class Atlas {
       this.camera.lookAt(look);
       if (tw.t >= 1) {
         this.tween = null;
+        this.introActive = false;
         this.syncAngles();
       }
       return;
@@ -1076,11 +1130,7 @@ export class Atlas {
     this.updateForward();
   }
 
-  updateStars(dt) {
-    if (!this.stars) return;
-    this.stars.rotation.y += dt * 0.0035;
-    this.stars.rotation.x = Math.sin(this.time * 0.02) * 0.02;
-    this.brightStars.rotation.y -= dt * 0.002;
+  updateAmbient(dt) {
     this.rings.rotation.y += dt * 0.006;
     this.rings.rotation.z = Math.sin(this.time * 0.04) * 0.03;
   }
@@ -1092,7 +1142,7 @@ export class Atlas {
     this.frame++;
     this.stepCamera(dt);
     this.stepPositions(dt);
-    this.updateStars(dt);
+    this.updateAmbient(dt);
     this.pointMaterial.uniforms.uTime.value = this.time;
 
     if (this.selected >= 0) {
@@ -1146,6 +1196,7 @@ export class Atlas {
 
   beginIntro() {
     if (this.reducedMotion) return;
+    this.introActive = true;
     this.camera.position.set(112, 82, 302);
     this.startTween(this.home.clone(), new THREE.Vector3(0, 0, 0), 2.9);
   }

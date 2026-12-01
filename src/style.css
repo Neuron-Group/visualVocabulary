@@ -458,8 +458,8 @@ body.is-dragging #scene { cursor: grabbing; }
   font-weight: 430;
   letter-spacing: 0.02em;
   white-space: nowrap;
-  pointer-events: auto;
-  cursor: pointer;
+  pointer-events: none;
+  user-select: none;
   transform: translate(-50%, -50%);
   will-change: transform, left, top;
   transition: opacity 0.25s, border-color 0.2s, color 0.2s, background 0.2s;
@@ -598,6 +598,22 @@ body.is-dragging #scene { cursor: grabbing; }
 }
 .d-cluster i { width: 4px; height: 4px; border-radius: 50%; background: var(--c); box-shadow: 0 0 6px var(--c); }
 .d-cluster span { color: var(--muted-2); font-size: 8px; letter-spacing: .06em; margin-left: 1px; }
+.d-orbit-tip {
+  display: flex;
+  width: fit-content;
+  align-items: center;
+  gap: 5px;
+  color: #81949d;
+  font-size: 9px;
+  letter-spacing: 0.03em;
+  padding: 4px 8px 4px 6px;
+  margin-top: -2px;
+  margin-bottom: 12px;
+  border: 1px solid rgba(158, 200, 205, 0.09);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.017);
+}
+.d-orbit-tip svg { width: 13px; height: 13px; color: var(--mint-soft); opacity: .75; }
 .d-translation {
   color: #dbe6e3;
   font-size: 13.5px;

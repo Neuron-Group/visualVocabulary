@@ -382,6 +382,10 @@ function renderWordDetail(w) {
     <div class="d-cluster" style="--c:${c.color}">
       <i></i>${escapeHtml(c.name)}<span>${escapeHtml(c.en)}</span>
     </div>
+    <div class="d-orbit-tip">
+      <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><ellipse cx="12" cy="12" rx="9" ry="4.2" stroke="currentColor" stroke-width="1.2" transform="rotate(-24 12 12)"/><circle cx="12" cy="12" r="2" fill="currentColor"/><circle cx="19.3" cy="7.7" r="1.2" fill="currentColor"/></svg>
+      按住拖动 · 绕此词环游
+    </div>
     <div class="d-translation">${posHtml(w.zh || '暂无释义')}</div>
     ${w.en ? `<p class="d-en">${escapeHtml(w.en)}</p>` : ''}
     <div class="d-stats">
