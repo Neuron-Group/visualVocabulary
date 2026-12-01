@@ -92,6 +92,81 @@ function rank(value) {
 function clusterOf(w) {
   return state.meta.clusters[w.cl] || state.meta.clusters[0];
 }
+
+function hexToRgb(hex) {
+  const h = String(hex).replace('#', '');
+  const n = h.length === 3 ? h.split('').map(x => x + x).join('') : h;
+  return { r: parseInt(n.slice(0, 2), 16), g: parseInt(n.slice(2, 4), 16), b: parseInt(n.slice(4, 6), 16) };
+}
+
+function spectrumMarkup(w) {
+  if (!Array.isArray(w.sf) || w.sf.length !== state.meta.clusters.length) return { html: '', mix: '' };
+  const fields = state.meta.clusters;
+  const gamma = state.meta.spectrum?.gamma ?? 1.45;
+  const raw = w.sf.map(v => v / 1000);
+  const filtered = raw.map(v => Math.pow(v, gamma));
+  const fsum = filtered.reduce((a, b) => a + b, 0) || 1;
+  const fw = filtered.map(v => v / fsum);
+  const order = raw.map((_, i) => i).sort((a, b) => raw[b] - raw[a]);
+  const dom = order[0];
+  const second = order[1];
+
+  let acc = 0;
+  const conic = [];
+  for (const c of order) {
+    if (fw[c] < 0.0001) continue;
+    const start = acc * 100;
+    acc += fw[c];
+    const end = Math.min(100, acc * 100);
+    conic.push(`${fields[c].color} ${start.toFixed(2)}% ${end.toFixed(2)}%`);
+  }
+
+  let mr = 0, mg = 0, mb = 0;
+  for (let c = 0; c < fields.length; c++) {
+    const rgb = hexToRgb(fields[c].color);
+    mr += rgb.r * fw[c];
+    mg += rgb.g * fw[c];
+    mb += rgb.b * fw[c];
+  }
+  const mix = `rgb(${Math.round(mr)} ${Math.round(mg)} ${Math.round(mb)})`;
+
+  const segments = order.map(c => {
+    if (fw[c] < 0.0001) return '';
+    const pct = (raw[c] * 100).toFixed(1);
+    return `<span class="spec-seg" style="--c:${fields[c].color};flex:${Math.max(fw[c], 0.0001)} 1 0%" title="${escapeHtml(fields[c].name)} · ${pct}%"></span>`;
+  }).join('');
+
+  const legend = order.map((c, rank) => {
+    const f = fields[c];
+    const pct = (raw[c] * 100).toFixed(1);
+    const assigned = c === w.cl ? ' is-assigned' : '';
+    const top = rank < 3 ? ' is-top' : '';
+    return `<span class="spec-key${top}${assigned}" style="--c:${f.color}" title="${escapeHtml(f.name)} · ${pct}%${assigned ? ' · 本词所属簇' : ''}">
+      <i class="spec-dot"></i><span class="spec-name">${escapeHtml(f.name)}</span><span class="spec-pct">${pct}%</span>
+    </span>`;
+  }).join('');
+
+  const html = `
+    <section class="d-spectrum" style="--mix:${mix}; --dom:${fields[dom].color}" aria-label="语义光谱：${escapeHtml(fields[dom].name)} ${(raw[dom] * 100).toFixed(1)}%">
+      <div class="spec-head">
+        <div class="mini-eyebrow">SEMANTIC SPECTRUM <span>14 FIELDS</span></div>
+        <span class="spec-gamma" title="条形与色环宽度使用 γ=${gamma} 权重强化主语义场；百分比为原始亲和度占比">γ ${gamma}</span>
+      </div>
+      <div class="spec-main">
+        <span class="spec-orb" style="--conic:conic-gradient(from -90deg, ${conic.join(', ')})" aria-hidden="true"></span>
+        <span class="spec-copy">
+          <b>${escapeHtml(fields[dom].name)}</b>
+          <span>主导语义场 · ${(raw[dom] * 100).toFixed(1)}%</span>
+          <em>次场：${escapeHtml(fields[second].name)} ${(raw[second] * 100).toFixed(1)}%</em>
+        </span>
+      </div>
+      <div class="spec-bar" role="img" aria-label="语义场亲和度分布">${segments}</div>
+      <div class="spec-legend">${legend}</div>
+      <div class="spec-foot">按亲和度加权混合 · 宽度经 γ 强化 · 白圈 = 所属簇</div>
+    </section>`;
+
+  return { html, mix };
+}
 function setProgress(value, status) {
   if (els.loaderBar) els.loaderBar.style.width = `${Math.round(value)}%`;
   if (status && els.loaderStatus) els.loaderStatus.textContent = status;
@@ -364,6 +439,10 @@ function renderWordDetail(w) {
     `;
   }).join('');
 
+  const spectrum = spectrumMarkup(w);
+  const spectrumHtml = spectrum.html;
+  if (spectrum.mix) els.detailPanel.style.setProperty('--accent', spectrum.mix);
+
   els.detailContent.innerHTML = `
     <div class="d-eyebrow">
       <span class="index">${String(w.i + 1).padStart(4, '0')} / ${state.meta.total}</span>
@@ -393,6 +472,7 @@ function renderWordDetail(w) {
       <div class="stat"><div class="s-label">COCA RANK</div><div class="s-value">${rank(w.frq)}</div></div>
       <div class="stat"><div class="s-label">CLUSTER</div><div class="s-value" style="color:${c.color}">${escapeHtml(c.name)}</div></div>
     </div>
+    ${spectrumHtml}
     <div class="d-familiarity">
       <div class="mini-eyebrow">MY FAMILIARITY <span>仅保存在本地</span></div>
       <div class="fam-btns">${famButtons}</div>

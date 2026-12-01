@@ -653,6 +653,136 @@ body.is-dragging #scene { cursor: grabbing; }
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.d-spectrum {
+  position: relative;
+  margin-top: 16px;
+  padding: 12px 11px 10px;
+  border: 1px solid rgba(164, 202, 208, 0.11);
+  border-radius: 12px;
+  overflow: hidden;
+  background:
+    linear-gradient(155deg, color-mix(in srgb, var(--mix) 7%, rgba(255,255,255,.018)), rgba(255,255,255,.012));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.035);
+}
+.d-spectrum::before {
+  content: '';
+  position: absolute;
+  left: 0; right: 0; top: 0;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, var(--mix), transparent);
+  opacity: .65;
+}
+.spec-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.spec-head .mini-eyebrow { margin: 0; flex: 1; min-width: 0; }
+.spec-gamma {
+  color: var(--muted-2);
+  font-family: var(--mono);
+  font-size: 7px;
+  letter-spacing: .08em;
+  border: 1px solid rgba(164,202,208,.1);
+  border-radius: 4px;
+  padding: 2px 4px;
+  white-space: nowrap;
+}
+.spec-main { display: flex; align-items: center; gap: 10px; margin-top: 9px; }
+.spec-orb {
+  width: 43px; height: 43px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: var(--conic);
+  position: relative;
+  box-shadow: 0 0 20px color-mix(in srgb, var(--mix) 34%, transparent), inset 0 0 0 1px rgba(255,255,255,.12);
+}
+.spec-orb::after {
+  content: '';
+  position: absolute;
+  inset: 10px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 34% 28%, rgba(255,255,255,.3), var(--mix) 38%, color-mix(in srgb, var(--mix) 48%, #050a11) 100%);
+  box-shadow: inset 0 1px 3px rgba(255,255,255,.14), 0 0 8px color-mix(in srgb, var(--mix) 35%, transparent), 0 0 0 1px rgba(255,255,255,.1);
+}
+.spec-copy { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.spec-copy b {
+  color: var(--dom);
+  font-size: 12px;
+  font-weight: 550;
+  letter-spacing: .03em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.spec-copy span {
+  color: var(--ink-soft);
+  font-family: var(--mono);
+  font-size: 8px;
+  letter-spacing: .025em;
+}
+.spec-copy em {
+  color: var(--muted-2);
+  font-size: 8px;
+  font-style: normal;
+  letter-spacing: .01em;
+  margin-top: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.spec-bar {
+  height: 9px;
+  display: flex;
+  gap: 0;
+  margin-top: 10px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: rgba(255,255,255,.035);
+  box-shadow: inset 0 0 0 1px rgba(255,255,255,.045);
+}
+.spec-seg {
+  height: 100%;
+  min-width: 2px;
+  background: var(--c);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.2);
+  transition: filter .2s;
+}
+.spec-seg + .spec-seg { border-left: 1px solid rgba(3,6,12,.32); }
+.spec-seg:hover { filter: brightness(1.22) saturate(1.1); }
+.spec-legend {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 1px 9px;
+  margin-top: 9px;
+}
+.spec-key {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  padding: 2px 0;
+  font-size: 8.5px;
+  color: var(--muted);
+  letter-spacing: .01em;
+}
+.spec-dot {
+  width: 4px; height: 4px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: var(--c);
+  box-shadow: 0 0 5px color-mix(in srgb, var(--c) 55%, transparent);
+}
+.spec-key.is-assigned .spec-dot { box-shadow: 0 0 0 1px rgba(255,255,255,.55), 0 0 6px color-mix(in srgb, var(--c) 65%, transparent); }
+.spec-name { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.spec-pct { font-family: var(--mono); font-size: 7.5px; color: var(--muted-2); font-variant-numeric: tabular-nums; }
+.spec-key.is-top .spec-name { color: var(--ink-soft); }
+.spec-key.is-top .spec-pct { color: var(--c); }
+.spec-foot {
+  color: #4f606c;
+  font-size: 7.5px;
+  letter-spacing: .02em;
+  margin-top: 8px;
+  padding-top: 7px;
+  border-top: 1px solid rgba(164,202,208,.07);
+}
+
 .d-familiarity { margin-top: 16px; }
 .mini-eyebrow {
   color: var(--muted-2);

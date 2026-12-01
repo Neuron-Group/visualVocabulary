@@ -12,3 +12,4 @@ GLOVE_URL="https://github.com/RaRe-Technologies/gensim-data/releases/download/gl
 [ -s data/raw/glove100.gz ] || curl -fL --retry 3 "$GLOVE_URL" -o data/raw/glove100.gz
 
 node scripts/build-data.mjs
+node scripts/build-spectrum.mjs

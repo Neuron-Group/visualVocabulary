@@ -138,7 +138,7 @@
 
       <div class="dialog-section data-note">
         <div class="section-eyebrow">DATA / METHOD</div>
-        <p>词表为 <b id="helpTotal">5,500</b> 个考研英语大纲词（NPEE 词表 + ECDICT 高频补充），词向量为 GloVe wiki-gigaword 100d。原始向量去中心、移除第一主成分后，以 UMAP 投影到 3D，并在 100 维空间用 k-means 聚成 14 个语义星群。学习状态仅保存在你的浏览器本地。</p>
+        <p>词表为 <b id="helpTotal">5,500</b> 个考研英语大纲词（NPEE 词表 + ECDICT 高频补充），词向量为 GloVe wiki-gigaword 100d。原始向量去中心、移除第一主成分后，以 UMAP 投影到 3D，并在 100 维空间用 k-means 聚成 14 个语义星群。词条卡片的语义光谱来自词向量与 14 个簇质心的校准亲和度（softmax τ=0.8），再用 γ=1.45 的权重函数强化主语义场；百分比保留原始占比。学习状态仅保存在你的浏览器本地。</p>
         <p class="credits">ECDICT · MIT &nbsp;/&nbsp; GloVe · Public domain &nbsp;/&nbsp; UMAP-js · Apache-2.0</p>
       </div>
     </dialog>

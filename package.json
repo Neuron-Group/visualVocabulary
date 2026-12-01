@@ -10,6 +10,7 @@
     "data": "node scripts/build-data.mjs",
     "fetch-data": "bash scripts/fetch-data.sh",
     "relabel": "node scripts/relabel.mjs",
+    "spectrum": "node scripts/build-spectrum.mjs",
     "start": "vite preview --host 0.0.0.0 --port 4173"
   },
   "keywords": [
