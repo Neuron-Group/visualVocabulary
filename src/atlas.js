@@ -3,6 +3,7 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { mixSpectrumColor } from './spectrum.js';
 
 const TAU = Math.PI * 2;
 const UP = new THREE.Vector3(0, 1, 0);
@@ -160,7 +161,21 @@ export class Atlas {
       return col;
     });
     this.cssColors = this.meta.clusters.map(c => c.color);
-    this.wordColors = this.words.map(w => this.colors[w.cl] || this.colors[0]);
+    // Points are no longer flat cluster colours: each point blends its own 14D
+    // semantic spectrum into one hue, so boundaries between fields read as
+    // gradients rather than hard categorical bands.
+    this.cssWordColors = new Array(this.n);
+    this.wordColors = this.words.map((w, i) => {
+      const mix = mixSpectrumColor(w.sf, this.meta.clusters);
+      if (!mix) {
+        this.cssWordColors[i] = this.cssColors[w.cl] || this.cssColors[0];
+        return this.colors[w.cl] || this.colors[0];
+      }
+      this.cssWordColors[i] = mix.hex;
+      const col = new THREE.Color();
+      col.setRGB(mix.r / 255, mix.g / 255, mix.b / 255, THREE.SRGBColorSpace);
+      return col;
+    });
 
     this.initRenderer();
     this.initCamera();
@@ -999,7 +1014,7 @@ export class Atlas {
     const x = this.positions[i * 3], y = this.positions[i * 3 + 1], z = this.positions[i * 3 + 2];
     this.ring.visible = true;
     this.ring.position.set(x, y, z);
-    this.ring.material.color.set(this.cssColors[w.cl]);
+    this.ring.material.color.set(this.cssWordColors[i]);
     this.selectLinks.visible = true;
     this.selectedList = (w.nb || []).slice(0, 7).map(([j]) => j);
     this.selectedNeighbors = new Set(this.selectedList);

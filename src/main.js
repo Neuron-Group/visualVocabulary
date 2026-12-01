@@ -1,5 +1,6 @@
 import './style.css';
 import { Atlas } from './atlas.js';
+import { hueOf, mixSpectrumColor, filteredSpectrum } from './spectrum.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -93,50 +94,74 @@ function clusterOf(w) {
   return state.meta.clusters[w.cl] || state.meta.clusters[0];
 }
 
-function hexToRgb(hex) {
-  const h = String(hex).replace('#', '');
-  const n = h.length === 3 ? h.split('').map(x => x + x).join('') : h;
-  return { r: parseInt(n.slice(0, 2), 16), g: parseInt(n.slice(2, 4), 16), b: parseInt(n.slice(4, 6), 16) };
+function smoothSpectrumPath(points) {
+  let d = `M ${points[0].x.toFixed(2)} ${points[0].y.toFixed(2)}`;
+  for (let i = 1; i < points.length; i++) {
+    const prev = points[i - 1], cur = points[i];
+    const mid = (prev.x + cur.x) / 2;
+    d += ` C ${mid.toFixed(2)} ${prev.y.toFixed(2)}, ${mid.toFixed(2)} ${cur.y.toFixed(2)}, ${cur.x.toFixed(2)} ${cur.y.toFixed(2)}`;
+  }
+  return d;
 }
 
 function spectrumMarkup(w) {
   if (!Array.isArray(w.sf) || w.sf.length !== state.meta.clusters.length) return { html: '', mix: '' };
   const fields = state.meta.clusters;
   const gamma = state.meta.spectrum?.gamma ?? 1.45;
-  const raw = w.sf.map(v => v / 1000);
-  const filtered = raw.map(v => Math.pow(v, gamma));
-  const fsum = filtered.reduce((a, b) => a + b, 0) || 1;
-  const fw = filtered.map(v => v / fsum);
-  const order = raw.map((_, i) => i).sort((a, b) => raw[b] - raw[a]);
-  const dom = order[0];
-  const second = order[1];
+  const spec = filteredSpectrum(w.sf, gamma);
+  const raw = spec.raw;
+  const fw = spec.filtered;
+  const K = fields.length;
 
-  let acc = 0;
-  const conic = [];
-  for (const c of order) {
-    if (fw[c] < 0.0001) continue;
-    const start = acc * 100;
-    acc += fw[c];
-    const end = Math.min(100, acc * 100);
-    conic.push(`${fields[c].color} ${start.toFixed(2)}% ${end.toFixed(2)}%`);
-  }
+  const byWeight = raw.map((_, i) => i).sort((a, b) => raw[b] - raw[a]);
+  const dom = byWeight[0];
+  const second = byWeight[1];
 
-  let mr = 0, mg = 0, mb = 0;
-  for (let c = 0; c < fields.length; c++) {
-    const rgb = hexToRgb(fields[c].color);
-    mr += rgb.r * fw[c];
-    mg += rgb.g * fw[c];
-    mb += rgb.b * fw[c];
-  }
-  const mix = `rgb(${Math.round(mr)} ${Math.round(mg)} ${Math.round(mb)})`;
+  const hueOrder = state.spectrumHueOrder || fields.map((c, i) => ({ i, hue: hueOf(c.color) })).sort((a, b) => a.hue - b.hue).map(o => o.i);
 
-  const segments = order.map(c => {
-    if (fw[c] < 0.0001) return '';
-    const pct = (raw[c] * 100).toFixed(1);
-    return `<span class="spec-seg" style="--c:${fields[c].color};flex:${Math.max(fw[c], 0.0001)} 1 0%" title="${escapeHtml(fields[c].name)} · ${pct}%"></span>`;
-  }).join('');
+  const VW = 320, VH = 88, BASE = 80, TOP = 8;
+  const xAt = (rank) => ((rank + 0.5) / K) * VW;
+  const maxFw = Math.max(...fw, 0.0001);
+  const points = [{ x: 0, y: BASE }];
+  const fieldX = new Map();
+  hueOrder.forEach((c, rank) => {
+    const x = xAt(rank);
+    fieldX.set(c, x);
+    points.push({ x, y: BASE - (fw[c] / maxFw) * (BASE - TOP) });
+  });
+  points.push({ x: VW, y: BASE });
+  const line = smoothSpectrumPath(points);
+  const area = `${line} L ${VW} ${BASE} L 0 ${BASE} Z`;
 
-  const legend = order.map((c, rank) => {
+  const gradientStops = hueOrder.map((c, rank) =>
+    `<stop offset="${(xAt(rank) / VW * 100).toFixed(2)}%" stop-color="${fields[c].color}"/>`
+  ).join('');
+  const domX = fieldX.get(dom) ?? VW / 2;
+  const domY = BASE - (fw[dom] / maxFw) * (BASE - TOP);
+
+  const svg = `
+    <svg class="spec-svg" viewBox="0 0 ${VW} ${VH}" preserveAspectRatio="none" role="img" aria-label="语义场光谱分布">
+      <defs>
+        <linearGradient id="spec-area-fill" x1="0" y1="0" x2="${VW}" y2="0" gradientUnits="userSpaceOnUse">${gradientStops}</linearGradient>
+      </defs>
+      <line x1="0" y1="${TOP + (BASE - TOP) * 0.33}" x2="${VW}" y2="${TOP + (BASE - TOP) * 0.33}" class="spec-grid"/>
+      <line x1="0" y1="${TOP + (BASE - TOP) * 0.66}" x2="${VW}" y2="${TOP + (BASE - TOP) * 0.66}" class="spec-grid"/>
+      <line x1="0" y1="${BASE}" x2="${VW}" y2="${BASE}" class="spec-baseline"/>
+      <path d="${area}" fill="url(#spec-area-fill)" opacity="0.9"/>
+      <path d="${line}" fill="none" class="spec-curve"/>
+      <line x1="${domX}" y1="${domY}" x2="${domX}" y2="${BASE}" class="spec-stem"/>
+      <circle cx="${domX}" cy="${domY}" r="2.4" class="spec-peak"/>
+    </svg>`;
+
+  const colorStops = [
+    `${fields[hueOrder[0]].color} 0%`,
+    ...hueOrder.map((c, rank) => `${fields[c].color} ${(xAt(rank) / VW * 100).toFixed(2)}%`),
+    `${fields[hueOrder[hueOrder.length - 1]].color} 100%`
+  ].join(', ');
+  const domPct = (xAt(hueOrder.indexOf(dom)) / VW * 100).toFixed(2);
+  const colorbar = `<div class="spec-colorbar" style="background:linear-gradient(90deg, ${colorStops})" aria-hidden="true"><i class="spec-marker" style="left:${domPct}%"></i></div>`;
+
+  const legend = byWeight.map((c, rank) => {
     const f = fields[c];
     const pct = (raw[c] * 100).toFixed(1);
     const assigned = c === w.cl ? ' is-assigned' : '';
@@ -146,27 +171,29 @@ function spectrumMarkup(w) {
     </span>`;
   }).join('');
 
+  const mix = mixSpectrumColor(w.sf, fields, gamma);
   const html = `
-    <section class="d-spectrum" style="--mix:${mix}; --dom:${fields[dom].color}" aria-label="语义光谱：${escapeHtml(fields[dom].name)} ${(raw[dom] * 100).toFixed(1)}%">
+    <section class="d-spectrum" style="--mix:${mix?.hex || fields[dom].color}; --dom:${fields[dom].color}" aria-label="语义光谱：${escapeHtml(fields[dom].name)} ${(raw[dom] * 100).toFixed(1)}%">
       <div class="spec-head">
         <div class="mini-eyebrow">SEMANTIC SPECTRUM <span>14 FIELDS</span></div>
-        <span class="spec-gamma" title="条形与色环宽度使用 γ=${gamma} 权重强化主语义场；百分比为原始亲和度占比">γ ${gamma}</span>
+        <span class="spec-gamma" title="图表面积与色带宽度使用 γ=${gamma} 权重强化主语义场；百分比为原始亲和度占比">γ ${gamma}</span>
       </div>
       <div class="spec-main">
-        <span class="spec-orb" style="--conic:conic-gradient(from -90deg, ${conic.join(', ')})" aria-hidden="true"></span>
+        <i class="spec-sun" aria-hidden="true"></i>
         <span class="spec-copy">
           <b>${escapeHtml(fields[dom].name)}</b>
           <span>主导语义场 · ${(raw[dom] * 100).toFixed(1)}%</span>
           <em>次场：${escapeHtml(fields[second].name)} ${(raw[second] * 100).toFixed(1)}%</em>
         </span>
       </div>
-      <div class="spec-bar" role="img" aria-label="语义场亲和度分布">${segments}</div>
+      <div class="spec-plot">${svg}${colorbar}</div>
       <div class="spec-legend">${legend}</div>
-      <div class="spec-foot">按亲和度加权混合 · 宽度经 γ 强化 · 白圈 = 所属簇</div>
+      <div class="spec-foot">色相排序 · 面积经 γ 强化 · 色带为场域混合 · 百分比为原始亲和度 · 白圈 = 所属簇</div>
     </section>`;
 
-  return { html, mix };
+  return { html, mix: mix?.hex || '' };
 }
+
 function setProgress(value, status) {
   if (els.loaderBar) els.loaderBar.style.width = `${Math.round(value)}%`;
   if (status && els.loaderStatus) els.loaderStatus.textContent = status;
@@ -208,6 +235,10 @@ function initUi() {
   const { meta, words } = state.data;
   state.meta = meta;
   state.words = words;
+  state.spectrumHueOrder = meta.clusters
+    .map((c, i) => ({ i, hue: hueOf(c.color) }))
+    .sort((a, b) => a.hue - b.hue)
+    .map(o => o.i);
   els.wordCount.textContent = meta.total.toLocaleString('en-US');
   $('#helpTotal').textContent = meta.total.toLocaleString('en-US');
   $('#helpUmapRecall').textContent = `${meta.projection.umapRecall10}%`;
