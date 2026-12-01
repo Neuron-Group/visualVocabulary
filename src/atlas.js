@@ -4,6 +4,8 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { mixSpectrumColor } from './spectrum.js';
+import { VolumetricNebulaPass } from './nebula-pass.js';
+import { buildNebulaVolume, computeNebulaRadius } from './nebula-volume.js';
 
 const TAU = Math.PI * 2;
 const UP = new THREE.Vector3(0, 1, 0);
@@ -18,35 +20,6 @@ function mulberry32(a) {
     t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
-}
-
-function makeGlowTexture() {
-  const c = document.createElement('canvas');
-  c.width = c.height = 256;
-  const ctx = c.getContext('2d');
-  const rnd = mulberry32(777);
-  const g = ctx.createRadialGradient(128, 128, 0, 128, 128, 128);
-  g.addColorStop(0, 'rgba(255,255,255,0.55)');
-  g.addColorStop(0.18, 'rgba(255,255,255,0.24)');
-  g.addColorStop(0.5, 'rgba(255,255,255,0.075)');
-  g.addColorStop(1, 'rgba(255,255,255,0)');
-  ctx.fillStyle = g;
-  ctx.fillRect(0, 0, 256, 256);
-  ctx.globalCompositeOperation = 'lighter';
-  ctx.filter = 'blur(14px)';
-  for (let i = 0; i < 34; i++) {
-    const x = 128 + (rnd() - 0.5) * 160;
-    const y = 128 + (rnd() - 0.5) * 160;
-    const r = 10 + rnd() * 38;
-    const a = 0.008 + rnd() * 0.028;
-    ctx.fillStyle = `rgba(255,255,255,${a})`;
-    ctx.beginPath();
-    ctx.ellipse(x, y, r * (0.5 + rnd()), r * (0.4 + rnd() * 0.7), rnd() * TAU, 0, TAU);
-    ctx.fill();
-  }
-  const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
 }
 
 function makeRingTexture() {
@@ -121,6 +94,10 @@ export class Atlas {
     this.activeUntil = 0;
     this.useComposer = true;
     this.lowQuality = false;
+    this.volumeBrightness = 1;
+    this.volumeLuminosity = 1;
+    this.volumeBaseIntensity = 1.3;
+    this.volumeBaseLuminosity = 0.4;
 
     // Weighted in-degree: words that many other words point to are hubs,
     // and get priority when choosing which persistent labels to show.
@@ -185,8 +162,49 @@ export class Atlas {
     this.buildBackgroundEdges();
     this.buildSelection();
     this.buildLabels();
+    this.setupNebula();
     this.bindEvents();
     this.resize();
+  }
+
+  setupNebula() {
+    // The direct-render fallback intentionally has no post-processing, so
+    // don't spend startup time or memory on a volume it will never show.
+    if (!this.useComposer) return;
+    // Two textures because UMAP and PCA occupy different 3D positions. The
+    // volume colour and density are splatted directly from the star colours.
+    this.volumeRadius = computeNebulaRadius([this.proj.umap, this.proj.pca]);
+    const make = (positions) => buildNebulaVolume({
+      positions,
+      words: this.words,
+      colors: this.cssWordColors,
+      radius: this.volumeRadius,
+      size: 64
+    });
+    this.volumeTextures = {
+      umap: make(this.proj.umap),
+      pca: make(this.proj.pca)
+    };
+    this.volumePass = new VolumetricNebulaPass({
+      camera: this.camera,
+      volume: this.volumeTextures.umap,
+      radius: this.volumeRadius,
+      isMobile: this.isMobile
+    });
+    this.composer.insertPass(this.volumePass, 1);
+    this.applyVolumeLight();
+  }
+
+  setVolumeLight({ brightness, luminosity } = {}) {
+    if (Number.isFinite(brightness)) this.volumeBrightness = clamp(brightness, 0.2, 1.8);
+    if (Number.isFinite(luminosity)) this.volumeLuminosity = clamp(luminosity, 0.2, 1.8);
+    this.applyVolumeLight();
+  }
+
+  applyVolumeLight() {
+    if (!this.volumePass) return;
+    this.volumePass.intensity = this.volumeBaseIntensity * this.volumeBrightness;
+    this.volumePass.luminosity = this.volumeBaseLuminosity * this.volumeLuminosity;
   }
 
   initRenderer() {
@@ -318,28 +336,6 @@ export class Atlas {
       this.rings.add(ring);
     }
     this.scene.add(this.rings);
-
-    // nebula halos at cluster centroids
-    const glowTex = makeGlowTexture();
-    this.glowTex = glowTex;
-    this.clusterGlows = this.meta.clusters.map(c => {
-      const group = new THREE.Group();
-      const color = new THREE.Color(c.color).convertSRGBToLinear();
-      const core = new THREE.Sprite(new THREE.SpriteMaterial({
-        map: glowTex, color, transparent: true, opacity: 0.115,
-        blending: THREE.AdditiveBlending, depthWrite: false, depthTest: true
-      }));
-      core.scale.set(64, 64, 1);
-      const halo = new THREE.Sprite(new THREE.SpriteMaterial({
-        map: glowTex, color, transparent: true, opacity: 0.042,
-        blending: THREE.AdditiveBlending, depthWrite: false, depthTest: true
-      }));
-      halo.scale.set(126, 126, 1);
-      group.add(halo); group.add(core);
-      this.scene.add(group);
-      return { group, core, halo, baseCore: 0.115, baseHalo: 0.042 };
-    });
-    this.updateClusterGlowPositions();
   }
 
   buildPoints() {
@@ -1039,33 +1035,11 @@ export class Atlas {
     this.selectLinkGeo.attributes.color.needsUpdate = true;
   }
 
-  updateClusterGlowPositions() {
-    if (!this.clusterGlows) return;
-    const sums = this.meta.clusters.map(() => [0, 0, 0, 0]);
-    for (let i = 0; i < this.n; i++) {
-      const w = this.words[i];
-      const s = sums[w.cl];
-      s[0] += this.positions[i * 3];
-      s[1] += this.positions[i * 3 + 1];
-      s[2] += this.positions[i * 3 + 2];
-      s[3]++;
-    }
-    this.clusterGlows.forEach((g, j) => {
-      const s = sums[j];
-      if (!s[3]) return;
-      g.group.position.set(s[0] / s[3], s[1] / s[3], s[2] / s[3]);
-    });
-  }
-
   updateFocusState() {
     this.pointMaterial.uniforms.uFocusCluster.value = this.focusCluster;
     const dim = this.focusCluster >= 0;
     this.edgeMaterial.opacity = dim ? 0.009 : 0.032;
-    this.clusterGlows.forEach((g, j) => {
-      const focused = this.focusCluster === j;
-      g.core.material.opacity = dim ? (focused ? 0.18 : 0.02) : g.baseCore;
-      g.halo.material.opacity = dim ? (focused ? 0.06 : 0.006) : g.baseHalo;
-    });
+    if (this.volumePass) this.volumePass.focus = dim;
   }
 
   selectWord(i, { fly = true, distance = 32 } = {}) {
@@ -1195,8 +1169,10 @@ export class Atlas {
       this.positions.set(target);
       this.posTween = null;
       this.afterPositionsMove();
+      if (this.volumePass) this.volumePass.setVolume(this.volumeTextures[p]);
       return;
     }
+    if (this.volumePass) this.volumePass.enabled = false;
     this.posTween = { from, to: target, t: 0, dur: 1.55 };
   }
 
@@ -1204,7 +1180,6 @@ export class Atlas {
     this.pointsGeo.attributes.position.needsUpdate = true;
     this.updateEdges();
     this.updateSelectionVisuals();
-    this.updateClusterGlowPositions();
     this.screenDirty = true;
     this.labelsDirty = true;
     this.hoverDirty = false;
@@ -1219,7 +1194,13 @@ export class Atlas {
       this.positions[i] = lerp(tw.from[i], tw.to[i], e);
     }
     this.afterPositionsMove();
-    if (tw.t >= 1) this.posTween = null;
+    if (tw.t >= 1) {
+      this.posTween = null;
+      if (this.volumePass) {
+        this.volumePass.setVolume(this.volumeTextures[this.projection]);
+        this.volumePass.enabled = true;
+      }
+    }
   }
 
   stepCamera(dt) {

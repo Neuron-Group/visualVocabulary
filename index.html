@@ -46,6 +46,9 @@
             <kbd class="search-kbd">/</kbd>
             <div id="searchResults" class="search-results" role="listbox"></div>
           </div>
+          <button class="round-btn" id="settingsBtn" title="视觉设置" aria-label="打开视觉设置" aria-expanded="false" aria-controls="settingsPanel">
+            <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><circle cx="15" cy="7" r="2.2" stroke="currentColor" stroke-width="1.3"/><circle cx="8" cy="17" r="2.2" stroke="currentColor" stroke-width="1.3"/></svg>
+          </button>
           <button class="round-btn" id="randomBtn" title="随机漫游 (R)" aria-label="随机漫游">
             <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 2.8l1.9 5.4 5.5 1.9-5.5 1.9-1.9 5.5-1.9-5.5L4.6 10l5.5-1.9L12 2.8z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><path d="M18.6 16.1l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8.8-2.2z" fill="currentColor" fill-opacity=".7"/></svg>
           </button>
@@ -57,6 +60,39 @@
           </button>
         </div>
       </header>
+
+      <aside class="settings-panel" id="settingsPanel" role="dialog" aria-label="视觉设置" aria-hidden="true">
+        <div class="settings-head">
+          <div>
+            <div class="section-eyebrow">VISUAL SETTINGS</div>
+            <h2>体积光</h2>
+          </div>
+          <button class="settings-close" id="settingsClose" aria-label="关闭视觉设置">
+            <svg viewBox="0 0 24 24" fill="none"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+          </button>
+        </div>
+        <p class="settings-desc">星云雾光由真实星点颜色生成。1.00× 为当前基准，位于滑杆中点；只调整体积光，不改变星点与词义光谱。</p>
+        <div class="setting-block">
+          <div class="setting-label">
+            <label for="volumeIntensity">亮度 <span>BRIGHTNESS</span></label>
+            <output id="volumeIntensityVal" for="volumeIntensity">1.00×</output>
+          </div>
+          <input id="volumeIntensity" type="range" min="0.2" max="1.8" step="0.05" value="1" aria-label="体积光亮度（相对基准）" />
+          <div class="setting-help">雾光的浓度与整体存在感。</div>
+        </div>
+        <div class="setting-block">
+          <div class="setting-label">
+            <label for="volumeLuminosity">光色亮度 <span>LUMINOSITY</span></label>
+            <output id="volumeLuminosityVal" for="volumeLuminosity">1.00×</output>
+          </div>
+          <input id="volumeLuminosity" type="range" min="0.2" max="1.8" step="0.05" value="1" aria-label="体积光光色亮度（相对基准）" />
+          <div class="setting-help">提亮或压暗星云颜色的中高光，不改变雾的浓度。</div>
+        </div>
+        <div class="settings-foot">
+          <button class="settings-reset" id="volumeReset">恢复默认</button>
+          <span class="volume-status" id="volumeStatus"><i></i>实时作用于星云</span>
+        </div>
+      </aside>
 
       <aside class="constellation-panel" id="constellationPanel" aria-label="语义星群列表">
         <div class="panel-kicker"><span class="pulse-dot"></span> SEMANTIC CONSTELLATIONS</div>
@@ -125,6 +161,7 @@
         <div class="guide-row"><span class="guide-icon">⇣</span><div><b>潜入</b><p>滚动滚轮向前后移动；<kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> 自由飞行，<kbd>Q</kbd><kbd>E</kbd> 升降。</p></div></div>
         <div class="guide-row"><span class="guide-icon">◎</span><div><b>查看</b><p>点击任意光点或标签，进入词条卡片。选中后，按住拖动会改为绕此词环游；关闭卡片恢复自由环视。</p></div></div>
         <div class="guide-row"><span class="guide-icon">✦</span><div><b>漫游</b><p>按 <kbd>R</kbd> 随机跃迁，按 <kbd>/</kbd> 搜索中英文，按 <kbd>Esc</kbd> 收起。</p></div></div>
+        <div class="guide-row"><span class="guide-icon">◐</span><div><b>调光</b><p>点击右上角的滑杆图标，实时调整星云雾光的亮度与光色亮度。</p></div></div>
       </div>
 
       <div class="dialog-section">
@@ -138,7 +175,7 @@
 
       <div class="dialog-section data-note">
         <div class="section-eyebrow">DATA / METHOD</div>
-        <p>词表为 <b id="helpTotal">5,500</b> 个考研英语大纲词（NPEE 词表 + ECDICT 高频补充），词向量为 GloVe wiki-gigaword 100d。原始向量去中心、移除第一主成分后，以 UMAP 投影到 3D，并在 100 维空间用 k-means 聚成 14 个语义星群。词条卡片的语义光谱来自词向量与 14 个簇质心的校准亲和度（softmax τ=0.8），再用 γ=1.45 的权重函数强化主语义场；百分比保留原始占比。学习状态仅保存在你的浏览器本地。</p>
+        <p>词表为 <b id="helpTotal">5,500</b> 个考研英语大纲词（NPEE 词表 + ECDICT 高频补充），词向量为 GloVe wiki-gigaword 100d。原始向量去中心、移除第一主成分后，以 UMAP 投影到 3D，并在 100 维空间用 k-means 聚成 14 个语义星群。词条卡片的语义光谱来自词向量与 14 个簇质心的校准亲和度（softmax τ=0.8），再用 γ=1.45 的权重函数强化主语义场；百分比保留原始占比。体积雾光由星点的颜色与密度体素化后，用 3D raymarch 逐像素积分；低功耗模式会禁用它。学习状态仅保存在你的浏览器本地。</p>
         <p class="credits">ECDICT · MIT &nbsp;/&nbsp; GloVe · Public domain &nbsp;/&nbsp; UMAP-js · Apache-2.0</p>
       </div>
     </dialog>

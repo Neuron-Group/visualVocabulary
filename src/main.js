@@ -32,8 +32,35 @@ const els = {
   aboutLink: $('#aboutLink'),
   resetClusters: $('#resetClusters'),
   wordCount: $('#wordCount'),
-  switchEl: $('.projection-switch')
+  switchEl: $('.projection-switch'),
+  settingsBtn: $('#settingsBtn'),
+  settingsPanel: $('#settingsPanel'),
+  settingsClose: $('#settingsClose'),
+  volumeIntensity: $('#volumeIntensity'),
+  volumeLuminosity: $('#volumeLuminosity'),
+  volumeIntensityVal: $('#volumeIntensityVal'),
+  volumeLuminosityVal: $('#volumeLuminosityVal'),
+  volumeReset: $('#volumeReset'),
+  volumeStatus: $('#volumeStatus')
 };
+
+const VOLUME_KEY = 'wordcosmos.volume.v2';
+const VOLUME_DEFAULTS = { brightness: 1, luminosity: 1 };
+let volumeSaveTimer = null;
+
+function loadVolumeSettings() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(VOLUME_KEY) || 'null') || {};
+    const brightness = Number.isFinite(Number(parsed.brightness)) ? Number(parsed.brightness) : VOLUME_DEFAULTS.brightness;
+    const luminosity = Number.isFinite(Number(parsed.luminosity)) ? Number(parsed.luminosity) : VOLUME_DEFAULTS.luminosity;
+    return {
+      brightness: clamp(brightness, 0.2, 1.8),
+      luminosity: clamp(luminosity, 0.2, 1.8)
+    };
+  } catch {
+    return { ...VOLUME_DEFAULTS };
+  }
+}
 
 const state = {
   data: null,
@@ -44,6 +71,7 @@ const state = {
   cluster: -1,
   hover: -1,
   fam: loadFamiliarity(),
+  volume: loadVolumeSettings(),
   searchActive: 0,
   searchItems: [],
   projection: 'umap',
@@ -260,6 +288,7 @@ function initUi() {
   });
 
   els.clusterToggle?.addEventListener('click', () => {
+    closeSettings();
     els.clusterPanel.classList.toggle('is-open');
     if (els.clusterPanel.classList.contains('is-open')) {
       closeDetail();
@@ -278,6 +307,7 @@ function initUi() {
   });
 
   els.searchInput.addEventListener('focus', () => {
+    closeSettings();
     renderSearch(els.searchInput.value);
   });
   els.searchInput.addEventListener('input', () => {
@@ -320,6 +350,8 @@ function initUi() {
   window.addEventListener('pointermove', (e) => {
     if (state.hover >= 0) positionTip(e.clientX, e.clientY);
   }, { passive: true });
+
+  initVolumeSettings();
 
   // Mobile placeholder
   if (window.innerWidth < 560) els.searchInput.placeholder = '搜索单词 / 释义';
@@ -380,6 +412,96 @@ function initAtlas() {
     focusCluster,
     resetFocus
   };
+  applyVolumeSettings();
+  renderVolumeControls();
+}
+
+function initVolumeSettings() {
+  const setFromInput = (key, input) => {
+    state.volume[key] = Number(input.value);
+    updateRangeFill(input);
+    if (key === 'brightness') els.volumeIntensityVal.textContent = `${state.volume.brightness.toFixed(2)}×`;
+    else els.volumeLuminosityVal.textContent = `${state.volume.luminosity.toFixed(2)}×`;
+    applyVolumeSettings();
+    clearTimeout(volumeSaveTimer);
+    volumeSaveTimer = setTimeout(() => {
+      try { localStorage.setItem(VOLUME_KEY, JSON.stringify(state.volume)); } catch { /* private mode */ }
+    }, 140);
+  };
+
+  els.settingsBtn.addEventListener('click', () => {
+    if (els.settingsPanel.classList.contains('is-open')) closeSettings();
+    else openSettings();
+  });
+  els.settingsClose.addEventListener('click', closeSettings);
+  els.volumeIntensity.addEventListener('input', () => setFromInput('brightness', els.volumeIntensity));
+  els.volumeLuminosity.addEventListener('input', () => setFromInput('luminosity', els.volumeLuminosity));
+  els.volumeReset.addEventListener('click', () => {
+    state.volume = { ...VOLUME_DEFAULTS };
+    renderVolumeControls();
+    applyVolumeSettings();
+    clearTimeout(volumeSaveTimer);
+    try { localStorage.setItem(VOLUME_KEY, JSON.stringify(state.volume)); } catch { /* private mode */ }
+    showToast('体积光已恢复默认', 1600);
+  });
+  document.addEventListener('pointerdown', (e) => {
+    if (!els.settingsPanel.classList.contains('is-open')) return;
+    if (els.settingsPanel.contains(e.target) || els.settingsBtn.contains(e.target)) return;
+    closeSettings();
+  });
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && els.settingsPanel.classList.contains('is-open')) {
+      e.preventDefault();
+      e.stopPropagation();
+      closeSettings();
+    }
+  }, true);
+  renderVolumeControls();
+}
+
+function updateRangeFill(input) {
+  const min = Number(input.min), max = Number(input.max);
+  const pct = max > min ? ((Number(input.value) - min) / (max - min)) * 100 : 0;
+  input.style.setProperty('--p', `${pct.toFixed(1)}%`);
+}
+
+function renderVolumeControls() {
+  if (!els.volumeIntensity) return;
+  els.volumeIntensity.value = String(state.volume.brightness);
+  els.volumeLuminosity.value = String(state.volume.luminosity);
+  els.volumeIntensityVal.textContent = `${state.volume.brightness.toFixed(2)}×`;
+  els.volumeLuminosityVal.textContent = `${state.volume.luminosity.toFixed(2)}×`;
+  updateRangeFill(els.volumeIntensity);
+  updateRangeFill(els.volumeLuminosity);
+  const active = !!(state.atlas?.volumePass && state.atlas.useComposer);
+  els.volumeStatus.innerHTML = active
+    ? '<i></i>实时作用于星云'
+    : '<i></i>轻量渲染 · 体积光未启用';
+  els.volumeStatus.classList.toggle('is-off', !active);
+}
+
+function applyVolumeSettings() {
+  state.atlas?.setVolumeLight?.({
+    brightness: state.volume.brightness,
+    luminosity: state.volume.luminosity
+  });
+}
+
+function openSettings() {
+  closeSearch();
+  renderVolumeControls();
+  els.settingsPanel.classList.add('is-open');
+  els.settingsPanel.setAttribute('aria-hidden', 'false');
+  els.settingsBtn.setAttribute('aria-expanded', 'true');
+  els.settingsBtn.classList.add('is-active');
+  setTimeout(() => els.volumeIntensity.focus(), 80);
+}
+
+function closeSettings() {
+  els.settingsPanel.classList.remove('is-open');
+  els.settingsPanel.setAttribute('aria-hidden', 'true');
+  els.settingsBtn.setAttribute('aria-expanded', 'false');
+  els.settingsBtn.classList.remove('is-active');
 }
 
 function handleHover(index) {
@@ -423,6 +545,7 @@ function handleSelect(index, info = {}) {
 }
 
 function openWord(index, { fly = true, source = '' } = {}) {
+  closeSettings();
   const w = state.words[index];
   if (!w) return;
   state.selected = index;
@@ -581,6 +704,7 @@ function speak(word) {
 }
 
 function focusCluster(id, { fly = true } = {}) {
+  closeSettings();
   const c = state.meta.clusters[id];
   if (!c) return;
   state.cluster = id;
@@ -647,6 +771,7 @@ function randomWord() {
 }
 
 function openHelp() {
+  closeSettings();
   if (!els.helpDialog.open) els.helpDialog.showModal();
   closeSearch();
 }

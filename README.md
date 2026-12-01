@@ -2,11 +2,13 @@
 
 **A navigable 3D semantic atlas of the 5,500-word Chinese postgraduate entrance exam (考研英语) vocabulary.**
 
-Words float through a dark 3D space according to meaning: the closer two words are, the more related they are. Fly through the cloud, search in English or Chinese, open a word card, or jump between the 14 semantic constellations. Every word card now includes a **14-field semantic spectrum** — a calibrated affinity mix across all constellations, rendered as a filled spectral curve with a weighted colour bar beneath it. Point colours in the 3D cloud are blended from the same spectrum, so semantic boundaries appear as gradients rather than flat cluster colours.
+Words float through a dark 3D space according to meaning: the closer two words are, the more related they are. Fly through the cloud, search in English or Chinese, open a word card, or jump between the 14 semantic constellations. Every word card now includes a **14-field semantic spectrum** — a calibrated affinity mix across all constellations, rendered as a filled spectral curve with a weighted colour bar beneath it. Point colours in the 3D cloud are blended from the same spectrum, so semantic boundaries appear as gradients rather than flat cluster colours. The nebula is no longer a set of sprite halos: it is a real raymarched volume whose colour and density are splatted from the star positions and star colours. A sliders panel in the header tunes its brightness and colour luminosity live; the values are stored locally.
 
 ![词穹 Word Cosmos](docs/preview.png)
 
 ![Semantic spectrum in a word card](docs/spectrum.png)
+
+![Volume-light settings](docs/settings.png)
 
 ## Run it
 
@@ -36,6 +38,7 @@ The app is a static Vite + Three.js site. `public/data/graph.json` is the prebui
 | Select a word | Click its dot or floating label |
 | Search | `/` or the search field — accepts English, 中文释义, or IPA |
 | Random word | `R` |
+| Adjust nebula light | Sliders button in the header — Brightness and Luminosity are relative to the current baseline: **1.00× sits at the centre of each slider**; saved locally |
 | Orbit the selected word | Press and drag while a word card is open; close the card or press `Esc` to return to free look |
 | Close a panel | `Esc` |
 | Help & method | `?` button, bottom-right “关于图谱” |
@@ -98,6 +101,7 @@ This is a continuous 3D scene, so the performance work focuses on doing less whe
 - **Cheaper labels.** Label widths are measured once per word and cached; label movement uses GPU transforms instead of `left`/`top`; ranking uses a 1,200-word candidate pool (all landmarks, local cluster reserves, and high-connection hubs) rather than all 5,500 words.
 - **Fewer compositor layers.** The 7–26 px backdrop blurs behind panels and the 30 floating labels were removed in favour of opaque glass fills. The animated full-screen film grain is now static. The large background starfield was already removed.
 - **Point overdraw cap.** Point sprites are capped at roughly 30 CSS pixels, which avoids enormous additive fill when flying right into a dense cluster.
+- **Volumetric budget.** The star-derived nebula is raymarched at 0.38× resolution with 22 steps (0.28×/14 steps on mobile), composited before bloom. It is skipped entirely in the direct low-power path. Focusing a constellation dims the volume so the selected stars stay dominant.
 
 In the headless software-WebGL test environment, label layout cost fell from about 12.5 ms to about 2.9 ms per rebuild, idle projection/label updates dropped to zero, and idle rendering improved from roughly 0.6 fps to 3–5 fps. On a hardware GPU the main gains are lower fill-rate pressure, fewer compositor layers, and much less idle CPU/GPU work; the full bloom path remains available.
 
@@ -107,6 +111,9 @@ In the headless software-WebGL test environment, label layout cost fell from abo
 index.html                 UI shell, help dialog, loader
 src/main.js                search, word/cluster panels, familiarity, orchestration
 src/atlas.js               Three.js scene, shaders, camera flight, labels, picking
+src/nebula-volume.js       splats stars into a coloured 3D volume
+src/nebula-pass.js         low-res raymarched volumetric light pass
+src/spectrum.js            shared spectrum colour/mix helpers
 src/style.css              visual system and responsive layout
 public/data/graph.json     5,500 words + positions + neighbours + clusters
 scripts/build-data.mjs     reproducible data pipeline
