@@ -84,6 +84,19 @@ Pipeline:
 - `scripts/build-data.mjs` parses and filters the data, projects to 3D, clusters, computes neighbors, and writes `public/data/graph.json`.
 - `scripts/relabel.mjs` can re-apply names/landmarks from `scripts/cluster-meta.json` without recomputing projections.
 
+## Performance notes
+
+This is a continuous 3D scene, so the performance work focuses on doing less when nothing is changing:
+
+- **Adaptive resolution.** The canvas is capped at 1.5× DPR on desktop and 1.4× on mobile; MSAA is disabled above 1.4×. If sustained FPS drops below 24, the app switches to low-power mode: no bloom, no post-processing composer, and a 0.6× render scale. Software WebGL starts in that mode automatically.
+- **Idle-aware frame scheduling.** Rendering runs at up to 60 fps while interacting and drops to 30 fps after 2.5 s of inactivity. Camera projection and label layout are cached when the camera is still, so idle frames no longer re-project all 5,500 points.
+- **Hover-only label updates.** Hovering a label now toggles a class instead of rebuilding the label set. Full label layout happens only while the camera moves or selection changes.
+- **Cheaper labels.** Label widths are measured once per word and cached; label movement uses GPU transforms instead of `left`/`top`; ranking uses a 1,200-word candidate pool (all landmarks, local cluster reserves, and high-connection hubs) rather than all 5,500 words.
+- **Fewer compositor layers.** The 7–26 px backdrop blurs behind panels and the 30 floating labels were removed in favour of opaque glass fills. The animated full-screen film grain is now static. The large background starfield was already removed.
+- **Point overdraw cap.** Point sprites are capped at roughly 30 CSS pixels, which avoids enormous additive fill when flying right into a dense cluster.
+
+In the headless software-WebGL test environment, label layout cost fell from about 12.5 ms to about 2.9 ms per rebuild, idle projection/label updates dropped to zero, and idle rendering improved from roughly 0.6 fps to 3–5 fps. On a hardware GPU the main gains are lower fill-rate pressure, fewer compositor layers, and much less idle CPU/GPU work; the full bloom path remains available.
+
 ## Project layout
 
 ```

@@ -107,6 +107,19 @@ export class Atlas {
     this.frame = 0;
     this.labelRects = [];
     this.selectedNeighbors = new Set();
+    this.labelWidthCache = new Map();
+    this.labelHeight = 21;
+    this._avoidKey = null;
+    this._avoidRects = [];
+    this.screenDirty = true;
+    this.labelsDirty = true;
+    this.hoverDirty = false;
+    this._lastCamPos = null;
+    this._lastCamQuat = new THREE.Quaternion();
+    this.lastRenderTime = 0;
+    this.activeUntil = 0;
+    this.useComposer = true;
+    this.lowQuality = false;
 
     // Weighted in-degree: words that many other words point to are hubs,
     // and get priority when choosing which persistent labels to show.
@@ -120,6 +133,26 @@ export class Atlas {
     for (let i = 0; i < this.n; i++) {
       this.connection[i] = Math.pow(incoming[i] / (maxIncoming || 1), 0.7);
     }
+
+    // A smaller static pool for label ranking. It keeps the strongest hubs,
+    // landmarks, and a local reserve per cluster, but avoids sorting all 5,500
+    // words every time the camera moves.
+    const landmarkWords = new Set();
+    for (const c of this.meta.clusters) for (const w of (c.landmarks || c.samples)) landmarkWords.add(w);
+    const staticScore = this.words.map((w, i) =>
+      w.imp * 0.35 + this.connection[i] * 0.85 + (landmarkWords.has(w.w) ? 1.0 : 0));
+    const keep = new Set();
+    const globalOrder = this.words.map((_, i) => i).sort((a, b) => staticScore[b] - staticScore[a]);
+    for (const i of globalOrder.slice(0, 1200)) keep.add(i);
+    for (let c = 0; c < this.meta.clusters.length; c++) {
+      let added = 0;
+      for (const i of globalOrder) {
+        if (this.words[i].cl !== c) continue;
+        keep.add(i);
+        if (++added >= 32) break;
+      }
+    }
+    this.labelCandidateIds = [...keep];
 
     this.colors = this.meta.clusters.map(c => {
       const col = new THREE.Color(c.color);
@@ -142,15 +175,14 @@ export class Atlas {
   }
 
   initRenderer() {
+    this.maxDpr = Math.min(window.devicePixelRatio || 1, this.isMobile ? 1.4 : 1.5);
     this.renderer = new THREE.WebGLRenderer({
       canvas: this.canvas,
-      antialias: true,
+      antialias: this.maxDpr < 1.4,
       powerPreference: 'high-performance',
       alpha: false,
       stencil: false
     });
-    this.dpr = Math.min(window.devicePixelRatio || 1, this.isMobile ? 1.75 : 2);
-    this.renderer.setPixelRatio(this.dpr);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.06;
@@ -163,10 +195,11 @@ export class Atlas {
     } catch {
       this.softwareRenderer = false;
     }
-    if (this.softwareRenderer) {
-      this.dpr = Math.min(window.devicePixelRatio || 1, 0.8);
-      this.renderer.setPixelRatio(this.dpr);
-    }
+    this.useComposer = !this.softwareRenderer;
+    this.dpr = (this.softwareRenderer || this.lowQuality)
+      ? Math.min(window.devicePixelRatio || 1, 0.55)
+      : this.maxDpr;
+    this.renderer.setPixelRatio(this.dpr);
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x03050b);
@@ -351,7 +384,7 @@ export class Atlas {
           }
           float twinkle = 0.86 + 0.14 * sin(uTime * 1.45 + aIndex * 2.17);
           float size = aSize * (1.0 + isHov * 0.95 + isSel * 1.4) * twinkle;
-          gl_PointSize = size * uPixelRatio * (285.0 / max(7.0, -mv.z));
+          gl_PointSize = min(size * uPixelRatio * (285.0 / max(7.0, -mv.z)), 30.0 * uPixelRatio);
           gl_Position = projectionMatrix * mv;
           vColor = mix(aColor, vec3(1.0), isSel * 0.82 + isHov * 0.35);
           vAlpha = dim * (0.62 + 0.38 * twinkle) * (1.0 + isSel * 0.45 + isHov * 0.25);
@@ -471,12 +504,21 @@ export class Atlas {
     this.landmark = new Set();
     for (const c of this.meta.clusters) for (const w of (c.landmarks || c.samples)) this.landmark.add(w);
     this.functionWords = new Set(('a an the and or but if of to in on at by for from with without into onto upon about as than then that this these those there here where when while who whom whose which what why how be am is are was were been being do does did done have has had having can could may might must shall should will would i you he she it we they me him her us them my your his its our their mine yours myself yourself himself herself itself ourselves themselves very really quite rather too also just only even still yet so such not no nor none some any all both each every either neither one two three first second last next more most less least many much few several other another same own up down out off over under again further once').split(' '));
+    if (document.fonts?.ready) {
+      document.fonts.ready.then(() => {
+        this.labelWidthCache.clear();
+        for (const el of this.labelPool) el.dataset.measure = '1';
+        this.labelsDirty = true;
+        this.markActive();
+      });
+    }
   }
 
   bindEvents() {
     const c = this.canvas;
     c.addEventListener('pointerdown', (e) => {
       if (e.button !== undefined && e.button !== 0 && e.pointerType === 'mouse') return;
+      this.markActive();
       c.setPointerCapture?.(e.pointerId);
       this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
       this.cancelTween();
@@ -499,6 +541,7 @@ export class Atlas {
     });
 
     c.addEventListener('pointermove', (e) => {
+      this.markActive();
       if (this.introActive) {
         this.introActive = false;
         this.cancelTween();
@@ -559,6 +602,7 @@ export class Atlas {
 
     c.addEventListener('wheel', (e) => {
       e.preventDefault();
+      this.markActive();
       this.cancelTween();
       const scale = e.deltaMode === 1 ? 16 : 1;
       this.dolly(-e.deltaY * scale * 0.055);
@@ -569,6 +613,7 @@ export class Atlas {
       const tag = (e.target?.tagName || '').toLowerCase();
       const typing = tag === 'input' || tag === 'textarea' || e.target?.isContentEditable;
       if (typing) return;
+      this.markActive();
       if (e.key === '/' || (e.key === 'k' && !e.metaKey && !e.ctrlKey)) {
         e.preventDefault();
         document.getElementById('searchInput')?.focus();
@@ -604,7 +649,10 @@ export class Atlas {
   resize() {
     const w = window.innerWidth, h = window.innerHeight;
     this.width = w; this.height = h;
-    this.dpr = Math.min(window.devicePixelRatio || 1, this.softwareRenderer || this.lowQuality ? 0.8 : this.isMobile ? 1.75 : 2);
+    this.maxDpr = Math.min(window.devicePixelRatio || 1, this.isMobile ? 1.4 : 1.5);
+    this.dpr = (this.softwareRenderer || this.lowQuality)
+      ? Math.min(window.devicePixelRatio || 1, 0.55)
+      : this.maxDpr;
     this.renderer.setPixelRatio(this.dpr);
     this.renderer.setSize(w, h, false);
     this.composer.setPixelRatio(this.dpr);
@@ -613,6 +661,10 @@ export class Atlas {
     this.camera.updateProjectionMatrix();
     this.pointMaterial.uniforms.uPixelRatio.value = this.dpr;
     this.bloom.setSize(w, h);
+    this.screenDirty = true;
+    this.labelsDirty = true;
+    this.hoverDirty = false;
+    this.markActive();
   }
 
   updateForward() {
@@ -673,6 +725,7 @@ export class Atlas {
   updatePointerHover() {
     if (!this.pointer.inside || this.dragging) return;
     const x = this.pointer.x, y = this.pointer.y;
+    this.markActive();
     const id = this.pickAt(x, y);
     if (id === this.hovered) return;
 
@@ -693,6 +746,7 @@ export class Atlas {
 
     this.hovered = id;
     this.pointMaterial.uniforms.uHovered.value = id;
+    this.hoverDirty = true;
     this.onHover(id, { x, y });
     this.canvas.style.cursor = id >= 0 ? 'pointer' : '';
   }
@@ -701,6 +755,7 @@ export class Atlas {
     if (this.hovered !== -1) {
       this.hovered = -1;
       this.pointMaterial.uniforms.uHovered.value = -1;
+      this.hoverDirty = true;
       this.onHover(-1, null);
       this.canvas.style.cursor = '';
     }
@@ -753,11 +808,20 @@ export class Atlas {
     }
   }
 
+  updateHoverLabels() {
+    for (let k = 0; k < this.labelRects.length; k++) {
+      const el = this.labelPool[k];
+      const isBright = this.labelRects[k].i === this.hovered;
+      if (el && el.classList.contains('is-bright') !== isBright) el.classList.toggle('is-bright', isBright);
+    }
+    this.hoverDirty = false;
+  }
+
   updateLabels() {
     if (!this.width) return;
     const maxLabels = this.width < 600 ? 12 : this.width < 900 ? 18 : this.width < 1300 ? 24 : 30;
     const candidates = [];
-    for (let i = 0; i < this.n; i++) {
+    for (const i of this.labelCandidateIds) {
       const o = i * 4;
       if (this.screen[o + 3] < 0.5) continue;
       const w = this.words[i];
@@ -778,15 +842,31 @@ export class Atlas {
     }
     candidates.sort((a, b) => b[0] - a[0]);
 
-    const avoidRects = [];
-    for (const sel of ['.constellation-panel', '.detail-panel.is-open']) {
-      const el = document.querySelector(sel);
-      if (!el) continue;
-      const r = el.getBoundingClientRect();
-      if (r.width > 4 && r.height > 4 && getComputedStyle(el).visibility !== 'hidden') {
-        avoidRects.push({ x: r.left - 10, y: r.top - 8, w: r.width + 20, h: r.height + 16 });
+    const constellation = document.querySelector('.constellation-panel');
+    const constellationOpen = !!constellation && (this.width >= 860 || constellation.classList.contains('is-open'));
+    const detail = document.querySelector('.detail-panel.is-open');
+    const avoidKey = `${this.width}x${this.height}|${constellationOpen}|${!!detail}`;
+    if (this._avoidKey !== avoidKey) {
+      const rects = [];
+      if (constellationOpen) {
+        const r = constellation.getBoundingClientRect();
+        if (r.width > 4 && r.height > 4) rects.push({ x: r.left - 10, y: r.top - 8, w: r.width + 20, h: r.height + 16 });
       }
+      if (detail) {
+        const r = detail.getBoundingClientRect();
+        if (r.width > 4 && r.height > 4) rects.push({ x: r.left - 10, y: r.top - 8, w: r.width + 20, h: r.height + 16 });
+      }
+      this._avoidRects = rects;
+      this._avoidKey = avoidKey;
+      // Panels slide in over ~650ms, so re-measure once they have settled.
+      setTimeout(() => {
+        if (this._avoidKey !== avoidKey) return;
+        this._avoidKey = null;
+        this.labelsDirty = true;
+        this.markActive();
+      }, 760);
     }
+    const avoidRects = this._avoidRects;
 
     const boxes = [];
     const chosen = [];
@@ -819,7 +899,6 @@ export class Atlas {
       addLabel(this.selected);
       for (const [j] of (this.words[this.selected].nb || []).slice(0, 7)) addLabel(j);
     }
-    if (this.hovered >= 0) addLabel(this.hovered);
 
     const clusterUsage = new Array(this.meta.clusters.length).fill(0);
     const clusterCap = this.focusCluster >= 0 ? 14 : 3;
@@ -838,29 +917,62 @@ export class Atlas {
       const el = document.createElement('div');
       el.className = 'map-label hidden-label';
       el.innerHTML = '<span class="ldot"></span><span class="lbl-text"></span>';
+      el._textEl = el.querySelector('.lbl-text');
       this.labelsEl.appendChild(el);
       this.labelPool.push(el);
     }
+    let measureNeeded = false;
     chosen.forEach(({ i, x, y }, k) => {
       const el = this.labelPool[k];
       const w = this.words[i];
-      el.dataset.index = i;
-      el.style.left = `${x.toFixed(1)}px`;
-      el.style.top = `${y.toFixed(1)}px`;
-      el.style.setProperty('--c', this.cssColors[w.cl]);
-      el.classList.remove('hidden-label');
-      el.classList.toggle('is-selected', i === this.selected);
-      el.classList.toggle('is-bright', i === this.hovered);
-      const text = el.querySelector('.lbl-text');
-      if (text.textContent !== w.w) text.textContent = w.w;
+      const indexStr = String(i);
+      if (el.dataset.index !== indexStr) el.dataset.index = indexStr;
+      const transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0) translate(-50%, -50%)`;
+      if (el.style.transform !== transform) el.style.transform = transform;
+      const color = this.cssColors[w.cl];
+      if (el.dataset.color !== color) {
+        el.style.setProperty('--c', color);
+        el.dataset.color = color;
+      }
+      if (el.classList.contains('hidden-label')) el.classList.remove('hidden-label');
+      const isSelected = i === this.selected;
+      if (el.classList.contains('is-selected') !== isSelected) el.classList.toggle('is-selected', isSelected);
+      const isBright = i === this.hovered;
+      if (el.classList.contains('is-bright') !== isBright) el.classList.toggle('is-bright', isBright);
+      const text = el._textEl;
+      if (el.dataset.labelWord !== w.w) {
+        text.textContent = w.w;
+        el.dataset.labelWord = w.w;
+        if (!this.labelWidthCache.has(w.w)) {
+          el.dataset.measure = '1';
+          measureNeeded = true;
+        }
+      }
     });
     for (let k = chosen.length; k < this.labelPool.length; k++) this.labelPool[k].classList.add('hidden-label');
-    // Measure the real pill widths after one layout pass so the full label
-    // (not just the dot underneath it) is a precise hover/click target.
+    for (let k = 0; k < chosen.length; k++) {
+      if (this.labelPool[k].dataset.measure === '1') { measureNeeded = true; break; }
+    }
+    // Labels are measured once per word, never 30 times per frame. This was
+    // the single largest source of layout thrash during camera movement.
+    if (measureNeeded) {
+      let h = this.labelHeight;
+      for (let k = 0; k < chosen.length; k++) {
+        const el = this.labelPool[k];
+        if (el.dataset.measure !== '1') continue;
+        const word = this.words[chosen[k].i].w;
+        this.labelWidthCache.set(word, el.offsetWidth || 54);
+        if (h === 21) h = el.offsetHeight || h;
+        delete el.dataset.measure;
+      }
+      this.labelHeight = h;
+    }
     this.labelRects = chosen.map(({ i, x, y }, k) => {
-      const el = this.labelPool[k];
-      return { i, x, y, w: el.offsetWidth || 50, h: el.offsetHeight || 22 };
+      const word = this.words[i].w;
+      return { i, x, y, w: this.labelWidthCache.get(word) || Math.min(150, 24 + word.length * 6.6), h: this.labelHeight };
     });
+    this.labelsDirty = false;
+    this.hoverDirty = false;
   }
 
   updateEdges() {
@@ -942,6 +1054,7 @@ export class Atlas {
   }
 
   selectWord(i, { fly = true, distance = 32 } = {}) {
+    this.markActive();
     if (i < 0) {
       this.selected = -1;
       this.focusCluster = -1;
@@ -963,6 +1076,7 @@ export class Atlas {
   }
 
   focusOnCluster(id, { fly = true } = {}) {
+    this.markActive();
     this.focusCluster = id;
     this.selected = -1;
     this.pointMaterial.uniforms.uSelected.value = -1;
@@ -973,6 +1087,7 @@ export class Atlas {
   }
 
   clearFocus({ fly = false } = {}) {
+    this.markActive();
     this.focusCluster = -1;
     this.selected = -1;
     this.pointMaterial.uniforms.uSelected.value = -1;
@@ -1026,6 +1141,7 @@ export class Atlas {
   }
 
   startTween(dest, look, dur) {
+    this.markActive();
     if (this.reducedMotion) {
       this.camera.position.copy(dest);
       this.camera.lookAt(look);
@@ -1054,6 +1170,7 @@ export class Atlas {
   }
 
   setProjection(p, { animate = true } = {}) {
+    this.markActive();
     if (p !== 'umap' && p !== 'pca') return;
     if (p === this.projection && !this.posTween) return;
     const target = this.proj[p];
@@ -1073,6 +1190,9 @@ export class Atlas {
     this.updateEdges();
     this.updateSelectionVisuals();
     this.updateClusterGlowPositions();
+    this.screenDirty = true;
+    this.labelsDirty = true;
+    this.hoverDirty = false;
   }
 
   stepPositions(dt) {
@@ -1136,10 +1256,17 @@ export class Atlas {
   }
 
   animate(now = performance.now() / 1000) {
+    const nowMs = now * 1000;
+    const idle = nowMs > this.activeUntil && !this.tween && !this.dragging && this.keys.size === 0 && !this.posTween;
+    const minGap = 1000 / (idle ? 30 : 60);
+    if (this.lastRenderTime && nowMs - this.lastRenderTime < minGap - 0.5) return;
+    this.lastRenderTime = nowMs;
+
     const dt = Math.min(this.lastFrame ? now - this.lastFrame : 0.016, 0.05);
     this.lastFrame = now;
     this.time += dt;
     this.frame++;
+    const positionsMoved = !!this.posTween;
     this.stepCamera(dt);
     this.stepPositions(dt);
     this.updateAmbient(dt);
@@ -1151,13 +1278,31 @@ export class Atlas {
       this.ring.material.opacity = 0.72 + Math.sin(this.time * 2.2) * 0.16;
     }
 
-    this.updateScreen();
+    const cam = this.camera.position;
+    const quat = this.camera.quaternion;
+    const camMoved = !this._lastCamPos
+      || this._lastCamPos.distanceToSquared(cam) > 1e-7
+      || Math.abs(1 - Math.abs(quat.dot(this._lastCamQuat))) > 1e-8;
+    if (camMoved || positionsMoved || this.screenDirty) {
+      this.updateScreen();
+      this.screenDirty = false;
+      this.labelsDirty = true;
+      if (!this._lastCamPos) this._lastCamPos = new THREE.Vector3();
+      this._lastCamPos.copy(cam);
+      this._lastCamQuat.copy(quat);
+    }
+
     this.labelAccum += dt;
-    if (this.labelAccum > 0.075) {
+    if (this.labelsDirty && this.labelAccum >= 0.075) {
       this.updateLabels();
       this.labelAccum = 0;
+    } else if (this.hoverDirty && this.labelAccum >= 0.03) {
+      this.updateHoverLabels();
+      this.labelAccum = 0;
     }
-    this.composer.render();
+
+    if (this.useComposer) this.composer.render();
+    else this.renderer.render(this.scene, this.camera);
 
     // Adaptive fallback for weak GPUs / masked software renderers.
     if (!this.perfChecked) {
@@ -1173,12 +1318,24 @@ export class Atlas {
   enablePerformanceMode() {
     if (this.lowQuality) return;
     this.lowQuality = true;
+    this.useComposer = false;
     this.bloom.enabled = false;
-    this.dpr = Math.min(window.devicePixelRatio || 1, 0.8);
+    this.maxDpr = Math.min(this.maxDpr, 1);
+    this.dpr = Math.min(window.devicePixelRatio || 1, 0.6);
+    this.renderer.setRenderTarget(null);
     this.renderer.setPixelRatio(this.dpr);
+    this.renderer.setSize(this.width, this.height, false);
     this.composer.setPixelRatio(this.dpr);
     this.composer.setSize(this.width, this.height);
     this.pointMaterial.uniforms.uPixelRatio.value = this.dpr;
+    this.screenDirty = true;
+    this.labelsDirty = true;
+    this.hoverDirty = false;
+    this.markActive(4000);
+  }
+
+  markActive(ms = 2500) {
+    this.activeUntil = performance.now() + ms;
   }
 
   start() {
@@ -1187,6 +1344,9 @@ export class Atlas {
     this.perfStart = performance.now() / 1000;
     this.perfStartFrame = 0;
     this.perfChecked = this.softwareRenderer;
+    this.activeUntil = performance.now() + 5000;
+    this.lastRenderTime = 0;
+    this.labelAccum = 0.08;
     const loop = (now) => {
       this.animate(now / 1000);
       this.raf = requestAnimationFrame(loop);
@@ -1196,6 +1356,7 @@ export class Atlas {
 
   beginIntro() {
     if (this.reducedMotion) return;
+    this.markActive(5000);
     this.introActive = true;
     this.camera.position.set(112, 82, 302);
     this.startTween(this.home.clone(), new THREE.Vector3(0, 0, 0), 2.9);
